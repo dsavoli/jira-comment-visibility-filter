@@ -1,0 +1,12 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+# local Claude Code state; the shared project files in .claude/ stay tracked
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+# scratch output
+tmp/

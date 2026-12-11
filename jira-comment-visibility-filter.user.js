@@ -1,0 +1,359 @@
+// ==UserScript==
+// @name         Jira comment visibility filter
+// @namespace    jira-comment-visibility-filter
+// @version      1.2.0
+// @author       dsavoli
+// @license      MIT
+// @homepageURL  https://github.com/dsavoli/jira-comment-visibility-filter
+// @supportURL   https://github.com/dsavoli/jira-comment-visibility-filter/issues
+// @downloadURL  https://raw.githubusercontent.com/dsavoli/jira-comment-visibility-filter/main/jira-comment-visibility-filter.user.js
+// @updateURL    https://raw.githubusercontent.com/dsavoli/jira-comment-visibility-filter/main/jira-comment-visibility-filter.user.js
+// @description  Jira Server / Data Center: filter issue comments (and Word/Printable/XML exports) by restriction (public, role, group). Default: only public comments; the default is configurable. Runs on every URL containing "jira".
+// @include      http://*jira*/*
+// @include      https://*jira*/*
+// @include      http://*/*jira*
+// @include      https://*/*jira*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // Loaded on every URL that contains "jira" (see @include). A page that matches by accident, or a
+  // Jira Cloud page, is skipped here: Jira Server / Data Center announces itself in this meta tag.
+  const app = document.querySelector('meta[name="application-name"]');
+  if (!app || !/^jira$/i.test(app.content)) {
+    console.debug('[jira-comment-filter] loaded, but this is not Jira Server/DC (application-name=' + (app ? app.content : 'none') + '), doing nothing');
+    return;
+  }
+  console.debug('[jira-comment-filter] active on ' + location.href);
+
+  const PUBLIC = 'public';
+  const KEY_DEFAULT = 'defaultVisible'; // array of labels shown by default
+  const KEY_KNOWN = 'knownLabels';      // every restriction label seen so far
+
+  // ---------- storage ----------
+  const getDefault = () => GM_getValue(KEY_DEFAULT, [PUBLIC]);
+  const setDefault = (arr) => GM_setValue(KEY_DEFAULT, arr);
+  const getKnown = () => GM_getValue(KEY_KNOWN, []);
+  function rememberLabels(labels) {
+    const known = new Set(getKnown());
+    let changed = false;
+    labels.forEach((l) => { if (l !== PUBLIC && !known.has(l)) { known.add(l); changed = true; } });
+    if (changed) GM_setValue(KEY_KNOWN, [...known].sort());
+  }
+
+  // ---------- state ----------
+  const ctx = (document.querySelector('meta[name="ajs-context-path"]') || {}).content || '';
+  const cache = {};          // issueKey -> { map: {commentId: label}, fetchedAt }
+  let currentKey = null;
+  let visible = new Set(getDefault()); // working selection for the current issue
+  let lastKey = null;
+
+  const label = (c) => {
+    const v = c.visibility;
+    if (!v) return PUBLIC;
+    return (v.type === 'group' ? 'Group: ' : 'Role: ') + (v.value || v.identifier || '?');
+  };
+
+  function issueKey() {
+    const el = document.querySelector('#key-val');
+    if (el) return el.getAttribute('data-issue-key') || el.textContent.trim();
+    const m = document.querySelector('meta[name="ajs-issue-key"]');
+    if (m && m.content) return m.content;
+    const u = location.pathname.match(/\/browse\/([A-Z][A-Z0-9_]+-\d+)/i);
+    return u ? u[1] : null;
+  }
+
+  async function loadComments(key, force) {
+    const c = cache[key];
+    if (c && !force) return c;
+    const r = await fetch(`${ctx}/rest/api/2/issue/${encodeURIComponent(key)}/comment?maxResults=1000`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    const map = {};
+    (data.comments || []).forEach((cm) => { map[cm.id] = label(cm); });
+    cache[key] = { map, fetchedAt: Date.now() };
+    rememberLabels(Object.values(map));
+    return cache[key];
+  }
+
+  // ---------- filtering ----------
+  const commentEls = () => document.querySelectorAll('.activity-comment[id^="comment-"], .issue-data-block[id^="comment-"]');
+
+  async function apply() {
+    const key = issueKey();
+    if (!key) return;
+    if (key !== lastKey) { // new issue: back to the default selection
+      lastKey = key;
+      visible = new Set(getDefault());
+    }
+    let data;
+    try { data = await loadComments(key); } catch (e) { return; }
+
+    const els = [...commentEls()];
+    // a comment we do not know yet (just added): refresh once, at most every 5 s
+    if (els.some((el) => !(el.id.replace('comment-', '') in data.map)) && Date.now() - data.fetchedAt > 5000) {
+      try { data = await loadComments(key, true); } catch (e) { /* keep old */ }
+    }
+
+    let hidden = 0;
+    els.forEach((el) => {
+      const lb = data.map[el.id.replace('comment-', '')] || PUBLIC;
+      const hide = !visible.has(lb);
+      el.classList.toggle('jcf-hidden', hide);
+      if (hide) hidden++;
+    });
+    updateButton(hidden);
+  }
+
+  // ---------- export (Word / Printable / XML) ----------
+  // The export is generated by the server, so we fetch it ourselves, cut the hidden comments
+  // out of the text and hand the result to the browser.
+  function stripComments(text, kind, ids) {
+    ids.forEach((id) => {
+      if (kind === 'xml') {
+        text = text.replace(new RegExp('<comment id="' + id + '"[^>]*>[\\s\\S]*?</comment>\\s*'), '');
+      } else {
+        text = text.replace(new RegExp('<tr id="comment-(?:header|body)-' + id + '"[^>]*>[\\s\\S]*?</tr>\\s*', 'g'), '');
+      }
+    });
+    return text;
+  }
+
+  document.addEventListener('click', async (e) => {
+    const a = e.target.closest && e.target.closest('a[href*="/si/jira.issueviews:issue-"]');
+    if (!a || e.defaultPrevented) return;
+    const m = a.getAttribute('href').match(/jira\.issueviews:issue-(word|html|xml)\/([^/]+)\/([^/?#]+)/);
+    if (!m || !cache[m[2]]) return;
+    const [, kind, key, file] = m;
+    const data = cache[key];
+    const ids = Object.keys(data.map).filter((id) => !visible.has(data.map[id]));
+    if (!ids.length) return; // nothing is filtered: normal export
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const r = await fetch(a.href, { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const out = stripComments(await r.text(), kind, ids);
+      const mime = { word: 'application/vnd.ms-word', html: 'text/html', xml: 'text/xml' }[kind] + ';charset=utf-8';
+      const url = URL.createObjectURL(new Blob([out], { type: mime }));
+      if (kind === 'html') {
+        window.open(url, '_blank');
+      } else {
+        const dl = document.createElement('a');
+        dl.href = url; dl.download = file;
+        document.body.appendChild(dl); dl.click(); dl.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      alert('Filtered export failed (' + err.message + '). Opening the unfiltered export instead.');
+      window.location.href = a.href;
+    }
+  }, true);
+
+  // ---------- UI ----------
+  const css = document.createElement('style');
+  css.textContent = `
+    .jcf-hidden { display: none !important; }
+    #jcf-btn { cursor: pointer; background: none; border: 1px solid transparent; border-radius: 3px;
+               padding: 2px 6px; margin: 0 8px; float: right; display: inline-flex; align-items: center; gap: 4px; color: #42526e; vertical-align: middle; }
+    #jcf-btn:hover { background: #ebecf0; }
+    #jcf-btn { color: #97a0af; }
+    #jcf-btn.jcf-active { color: #0052cc; }
+    #jcf-panel { position: absolute; z-index: 9999; background: #fff; border: 1px solid #c1c7d0; border-radius: 3px;
+                 box-shadow: 0 4px 12px rgba(9,30,66,.25); padding: 10px 12px; min-width: 240px; font-size: 13px; color: #172b4d; }
+    #jcf-panel h5 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; color: #6b778c; }
+    #jcf-panel label { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
+    #jcf-panel .jcf-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+    #jcf-panel button { cursor: pointer; border: 1px solid #c1c7d0; background: #f4f5f7; border-radius: 3px; padding: 3px 8px; font-size: 12px; }
+    #jcf-panel button:hover { background: #ebecf0; }
+    #jcf-panel .jcf-note { color: #6b778c; font-size: 11px; margin-top: 6px; }
+    #jcf-panel { min-width: 280px; max-width: 420px; }
+    #jcf-panel h5 { margin-top: 8px; }
+    #jcf-panel h5:first-child { margin-top: 0; }
+    #jcf-panel label span { overflow-wrap: anywhere; }
+    #jcf-panel summary { cursor: pointer; margin-top: 8px; color: #42526e; }
+    #jcf-panel .jcf-search { width: 100%; box-sizing: border-box; margin: 6px 0 4px; padding: 3px 6px; border: 1px solid #c1c7d0; border-radius: 3px; }
+    #jcf-panel .jcf-list { max-height: 220px; overflow-y: auto; }
+  `;
+  document.head.appendChild(css);
+
+  let btn = null, panel = null;
+
+  const FUNNEL = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 4h18l-7 8.5V20l-4-2v-5.5z"/></svg>';
+
+  function ensureButton() {
+    const header = document.querySelector('#activitymodule .mod-header');
+    if (!header) return;
+    if (btn && header.contains(btn)) return;
+    btn = document.createElement('button');
+    btn.id = 'jcf-btn';
+    btn.type = 'button';
+    btn.title = 'Filter comments by restriction';
+    btn.innerHTML = FUNNEL;
+    btn.addEventListener('click', (e) => { e.stopPropagation(); togglePanel(); });
+    // the header title overflows its (tiny) h3, so float the button to the right, beside the ops menu
+    header.appendChild(btn);
+  }
+
+  function updateButton(hidden) {
+    if (!btn) return;
+    btn.classList.toggle('jcf-active', hidden > 0); // blue = a filter is in effect, grey = nothing hidden
+  }
+
+  // ---------- available restrictions ----------
+  // Every restriction the user may pick when commenting, not only the ones already used on
+  // comments: Jira's own comment-visibility list (<select id="commentLevel"> with the optgroups
+  // "Project Roles" and "Groups"), with a REST fallback when that select is not in the page.
+  const available = new Set();
+  const triedFallback = new Set();
+
+  function readCommentLevel() {
+    const sel = document.getElementById('commentLevel');
+    if (!sel) return [];
+    return [...sel.options].map((o) => {
+      if (o.value.startsWith('role:')) return 'Role: ' + o.text.trim();
+      if (o.value.startsWith('group:')) return 'Group: ' + o.value.slice(6);
+      return null;
+    }).filter(Boolean);
+  }
+
+  async function getJson(url) {
+    const r = await fetch(ctx + url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  async function loadAvailable(key) {
+    let labels = readCommentLevel();
+    if (!labels.length && key && !triedFallback.has(key)) {
+      triedFallback.add(key);
+      try { // the groups of the current user
+        const me = await getJson('/rest/api/2/myself?expand=groups');
+        labels = labels.concat(((me.groups && me.groups.items) || []).map((g) => 'Group: ' + g.name));
+      } catch (e) { /* ignore */ }
+      try { // the project roles of the issue's project
+        const roles = await getJson('/rest/api/2/project/' + encodeURIComponent(key.replace(/-\d+$/, '')) + '/role');
+        labels = labels.concat(Object.keys(roles).map((n) => 'Role: ' + n));
+      } catch (e) { /* ignore */ }
+    }
+    labels.forEach((l) => available.add(l));
+    rememberLabels(labels);
+  }
+
+  // ---------- panel ----------
+  let otherOpen = false;   // "other restrictions" section expanded
+  let otherQuery = '';     // its search box
+
+  function panelModel() {
+    const key = issueKey();
+    const here = new Set(key && cache[key] ? Object.values(cache[key].map) : []);
+    const all = new Set([...getKnown(), ...available, ...here, ...getDefault(), ...visible]);
+    here.delete(PUBLIC);
+    all.delete(PUBLIC);
+    const byName = (a, b) => a.localeCompare(b);
+    return {
+      here: [...here].sort(byName),                               // used on this issue
+      other: [...all].filter((l) => !here.has(l)).sort(byName),   // available, not used here
+    };
+  }
+
+  function renderPanel() {
+    panel.innerHTML = '';
+    const model = panelModel();
+    const mkCheck = (l, text) => {
+      const lab = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = visible.has(l);
+      cb.addEventListener('change', () => { cb.checked ? visible.add(l) : visible.delete(l); apply(); });
+      const t = document.createElement('span');
+      t.textContent = text || l;
+      lab.append(cb, t);
+      return lab;
+    };
+    const heading = (text) => { const h = document.createElement('h5'); h.textContent = text; return h; };
+
+    panel.appendChild(heading('Show comments'));
+    panel.appendChild(mkCheck(PUBLIC, 'Public'));
+    if (model.here.length) {
+      panel.appendChild(heading('Restricted on this issue'));
+      model.here.forEach((l) => panel.appendChild(mkCheck(l)));
+    }
+
+    if (model.other.length) {
+      const det = document.createElement('details');
+      det.open = otherOpen;
+      det.addEventListener('toggle', () => { otherOpen = det.open; });
+      const sum = document.createElement('summary');
+      sum.textContent = 'Other available restrictions (' + model.other.length + ')';
+      det.appendChild(sum);
+      const search = document.createElement('input');
+      search.type = 'search';
+      search.placeholder = 'Search…';
+      search.value = otherQuery;
+      search.className = 'jcf-search';
+      const list = document.createElement('div');
+      list.className = 'jcf-list';
+      const fill = () => {
+        list.innerHTML = '';
+        const q = otherQuery.trim().toLowerCase();
+        model.other.filter((l) => !q || l.toLowerCase().includes(q)).forEach((l) => list.appendChild(mkCheck(l)));
+      };
+      search.addEventListener('input', () => { otherQuery = search.value; fill(); });
+      fill();
+      det.append(search, list);
+      panel.appendChild(det);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'jcf-row';
+    const mk = (text, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.addEventListener('click', fn); row.appendChild(b); };
+    mk('Save as default', () => { setDefault([...visible]); note.textContent = 'Saved as default.'; });
+    mk('Reset to default', () => { visible = new Set(getDefault()); apply(); renderPanel(); });
+    mk('Show all', () => { visible = new Set([PUBLIC, ...model.here, ...model.other]); apply(); renderPanel(); });
+    panel.appendChild(row);
+    const note = document.createElement('div');
+    note.className = 'jcf-note';
+    note.textContent = 'Restrictions not used on this issue are listed under "Other".';
+    panel.appendChild(note);
+  }
+
+  function togglePanel() {
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'jcf-panel';
+      panel.style.display = 'none';
+      panel.addEventListener('click', (e) => e.stopPropagation());
+      document.body.appendChild(panel);
+      document.addEventListener('click', () => { panel.style.display = 'none'; });
+    }
+    if (panel.style.display !== 'none') { panel.style.display = 'none'; return; }
+    renderPanel();
+    // the full list of roles and groups arrives a moment later (REST fallback) or is already there
+    loadAvailable(issueKey()).then(() => { if (panel.style.display !== 'none') renderPanel(); });
+    const r = btn.getBoundingClientRect();
+    panel.style.top = (r.bottom + window.scrollY + 4) + 'px';
+    panel.style.left = (r.left + window.scrollX) + 'px';
+    panel.style.display = 'block';
+  }
+
+  GM_registerMenuCommand('Reset default filter to "public only"', () => { setDefault([PUBLIC]); visible = new Set([PUBLIC]); apply(); });
+
+  // ---------- wiring ----------
+  let timer = null;
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(() => { ensureButton(); apply(); }, 250); };
+  new MutationObserver((muts) => {
+    // ignore our own DOM changes (button, panel)
+    if (muts.every((m) => (m.target.closest && m.target.closest('#jcf-btn, #jcf-panel')) || (m.target.id === 'jcf-panel'))) return;
+    schedule();
+  }).observe(document.body, { childList: true, subtree: true });
+  schedule();
+})();

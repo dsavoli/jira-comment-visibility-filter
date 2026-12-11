@@ -1,0 +1,19 @@
+{
+  "name": "jira-comment-visibility-filter",
+  "version": "1.2.0",
+  "description": "Tampermonkey userscript for Jira Server / Data Center: filter comments and exports by restriction.",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dsavoli/jira-comment-visibility-filter.git"
+  },
+  "scripts": {
+    "check": "node --check jira-comment-visibility-filter.user.js",
+    "test": "node --test \"tests/*.test.js\"",
+    "serve-mock": "python -m http.server 8765"
+  },
+  "engines": {
+    "node": ">=21"
+  }
+}

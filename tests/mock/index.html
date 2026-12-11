@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  Mock of a Jira Server issue page for trying the userscript without a real Jira.
+  Serve the REPOSITORY ROOT:   python -m http.server 8765
+  Open:                        http://localhost:8765/tests/mock/index.html
+  Expect: only the two public comments are visible, the filter icon is blue; tick
+  "Role: Developers" and the other two appear (icon turns grey).
+  The page fakes the Tampermonkey API with localStorage and loads the script directly.
+-->
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>[TEST-1] Mock issue</title>
+  <meta name="application-name" content="JIRA">
+  <meta name="ajs-context-path" content="/tests/mock">
+  <style>body { font: 14px sans-serif; margin: 24px; } .mod-header { overflow: hidden; } .issue-data-block { border-top: 1px solid #ddd; padding: 8px 0; }</style>
+</head>
+<body>
+  <span id="key-val" data-issue-key="TEST-1">TEST-1</span>
+  <div id="activitymodule">
+    <div class="mod-header"><h3 class="toggle-header"><button class="toggle-title">Activity</button></h3><ul class="ops" style="float:right"></ul></div>
+    <div class="mod-content">
+      <div id="comment-100" class="issue-data-block activity-comment">100 - public</div>
+      <div id="comment-101" class="issue-data-block activity-comment">101 - Role: Developers</div>
+      <div id="comment-102" class="issue-data-block activity-comment">102 - Group: staff</div>
+      <div id="comment-103" class="issue-data-block activity-comment">103 - public</div>
+      <div id="comment-104" class="issue-data-block activity-comment">104 - Role: Developers</div>
+    </div>
+  </div>
+  <!-- Jira's comment-visibility list: every restriction a user may choose, not only the ones in use -->
+  <select id="commentLevel" style="display:none">
+    <option value="">All Users</option>
+    <optgroup label="Project Roles">
+      <option value="role:10001">Developers</option>
+      <option value="role:10002">Support</option>
+    </optgroup>
+    <optgroup label="Groups">
+      <option value="group:staff">staff</option>
+      <option value="group:team-alpha">team-alpha</option>
+      <option value="group:team-beta">team-beta</option>
+      <option value="group:ops-admins">ops-admins</option>
+    </optgroup>
+  </select>
+  <script>
+    // Minimal stand-ins for the Tampermonkey API.
+    const store = JSON.parse(localStorage.getItem('mock-gm') || '{}');
+    window.GM_getValue = (k, d) => (k in store ? store[k] : d);
+    window.GM_setValue = (k, v) => { store[k] = v; localStorage.setItem('mock-gm', JSON.stringify(store)); };
+    window.GM_registerMenuCommand = () => {};
+  </script>
+  <script src="../../jira-comment-visibility-filter.user.js"></script>
+</body>
+</html>
