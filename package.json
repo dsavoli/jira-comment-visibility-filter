@@ -1,6 +1,6 @@
 {
   "name": "jira-comment-visibility-filter",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Tampermonkey userscript for Jira Server / Data Center: filter comments and exports by restriction.",
   "private": true,
   "license": "MIT",

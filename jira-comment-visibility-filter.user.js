@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jira comment visibility filter
 // @namespace    jira-comment-visibility-filter
-// @version      1.2.0
+// @version      1.2.1
 // @author       dsavoli
 // @license      MIT
 // @homepageURL  https://github.com/dsavoli/jira-comment-visibility-filter
@@ -13,6 +13,8 @@
 // @include      https://*jira*/*
 // @include      http://*/*jira*
 // @include      https://*/*jira*
+// @exclude      https://github.com/*
+// @exclude      https://raw.githubusercontent.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -25,10 +27,7 @@
   // Loaded on every URL that contains "jira" (see @include). A page that matches by accident, or a
   // Jira Cloud page, is skipped here: Jira Server / Data Center announces itself in this meta tag.
   const app = document.querySelector('meta[name="application-name"]');
-  if (!app || !/^jira$/i.test(app.content)) {
-    console.debug('[jira-comment-filter] loaded, but this is not Jira Server/DC (application-name=' + (app ? app.content : 'none') + '), doing nothing');
-    return;
-  }
+  if (!app || !/^jira$/i.test(app.content)) return;
   console.debug('[jira-comment-filter] active on ' + location.href);
 
   const PUBLIC = 'public';

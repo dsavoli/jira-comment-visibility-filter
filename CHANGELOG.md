@@ -5,6 +5,14 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The newest entry must match `@version` in the
 userscript and `version` in `package.json` (a test checks this).
 
+## [1.2.1] - 2026-12-11
+
+### Changed
+- `github.com` and `raw.githubusercontent.com` are excluded: this repository's own URL contains
+  "jira" and the script was loaded there for nothing.
+- No console message on pages that are not Jira Server / Data Center; only the
+  `active on …` line on real Jira pages remains.
+
 ## [1.2.0] - 2026-12-11
 
 First public release. The versions below were developed privately and are listed so the
@@ -54,4 +62,5 @@ history makes sense.
 - Public-only default, configurable with **Save as default**.
 - Comment visibility read from the Jira REST API and matched to `#comment-<id>` blocks.
 
+[1.2.1]: https://github.com/dsavoli/jira-comment-visibility-filter/releases/tag/v1.2.1
 [1.2.0]: https://github.com/dsavoli/jira-comment-visibility-filter/releases/tag/v1.2.0

@@ -43,3 +43,8 @@ test('no @match/@include regex (Tampermonkey lint: avoid-regexp-include)', () =>
 test('the Jira Server/DC guard is still in the script', () => {
   assert.ok(script.includes('meta[name="application-name"]'));
 });
+
+test('the repository host and raw host are excluded (the repo URL contains "jira")', () => {
+  assert.match(header, /\/\/ @exclude\s+https:\/\/github\.com\/\*/);
+  assert.match(header, /\/\/ @exclude\s+https:\/\/raw\.githubusercontent\.com\/\*/);
+});
