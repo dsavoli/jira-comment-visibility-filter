@@ -92,3 +92,12 @@ before they enter `docs/`. Commit as the noreply identity configured in this clo
 Chat with the maintainer may be in any language; everything committed (code, comments, docs,
 commit messages) is English. Commit messages: imperative, short subject, a body when the why is
 not obvious. Do not push, tag or publish without being asked.
+
+## Git object format: SHA-256
+
+This repository uses the **SHA-256** object format (`git rev-parse --show-object-format`;
+commit ids are 64 hex characters). `actions/checkout` cannot fetch such a repository
+("couldn't find remote ref"), so `.github/workflows/ci.yml` checks out with a manual
+`git init --object-format=sha256` + `git fetch`. Keep that step; do not "simplify" it back to
+`actions/checkout`. Clones made with an old git may need `--object-format=sha256` support
+(git 2.29+).
